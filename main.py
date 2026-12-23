@@ -155,11 +155,27 @@ class Ledger:
 
         # Guardrail insurance: late in a 72-bar window with too few
         # trades sent, open two small positions so the >=8-trade
-        # minimum is met even in a flat, signal-free tape.
+        # minimum is met even in a flat, signal-free tape. These
+        # forced buys go to the deepest pools first -- a thin pool
+        # would charge the most impact for a trade nobody signalled
+        # -- and never to a coin just sold into its cooldown, or one
+        # in a steep 24h fall while a calmer pool is available.
         scored = self.seq - self.warmup
         if scored >= 52 and self.orders_sent + len(orders) < 9:
-            for sym in self.symbols:
+            def depth_of(sym):
+                return sum(d for d in self.depth.get(sym, []) if d > 0)
+
+            def falling(sym):
+                tide = self.drift(sym, TIDE_WINDOW)
+                return tide is not None and tide < -0.03
+
+            candidates = sorted(
+                self.symbols,
+                key=lambda s: (falling(s), -depth_of(s)))
+            for sym in candidates:
                 if sym in self.held or sym in sold or len(orders) >= 8:
+                    continue
+                if self.seq < self.cooldown.get(sym, -1):
                     continue
                 size = self.buy_size(sym, 0.06)
                 if size:
